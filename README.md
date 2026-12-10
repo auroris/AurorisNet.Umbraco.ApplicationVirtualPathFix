@@ -44,7 +44,7 @@ Set the virtual path in `appsettings.json`, then open `/SomeTestPath/umbraco`:
 - Umbraco 18: <!-- umbraco-releases 18 -->18.0.0 to 18.3.2<!-- /umbraco-releases --> (.NET 10)
 - Umbraco 17: <!-- umbraco-releases 17 -->17.5.0 to 17.8.2<!-- /umbraco-releases --> (.NET 10)
 
-Upgrade this package whenever you upgrade Umbraco—each supported release is explicitly tested.
+Upgrade this package whenever you upgrade Umbraco—each supported release is explicitly tested. The package also installs on later Umbraco releases; on a release not listed here, the startup log and health check warn that some fixes may not apply.
 
 ## Documentation
 

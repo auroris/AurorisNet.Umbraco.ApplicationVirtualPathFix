@@ -3,15 +3,15 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <!--
-    The package's dependencies span the supported Umbraco releases, from UmbracoMinimumVersion to UmbracoMaximumVersion
-    in Directory.Build.props. NuGet compiles the package against the oldest, which keeps it to APIs every supported
-    release has, and a site restores its own release. NuGet accepts any release within the range, so startup also checks
-    the site's release against UmbracoReleases. Umbraco.Cms.StaticAssets carries the backoffice scripts the package
-    patches, so widen the range only after a release's tests pass.
+    The package depends on the oldest supported Umbraco release, UmbracoMinimumVersion in Directory.Build.props, or any
+    later one, so a new Umbraco release never stops a site from restoring. NuGet compiles the package against the
+    oldest, which keeps it to APIs every supported release has, and a site restores its own release. Startup and the
+    health check warn when the site's release is not in UmbracoReleases. Umbraco.Cms.StaticAssets carries the
+    backoffice scripts the package patches, so add a release to that list only after its tests pass.
   -->
   <ItemGroup>
-    <PackageVersion Include="Umbraco.Cms.StaticAssets" Version="[$(UmbracoMinimumVersion), $(UmbracoMaximumVersion)]" />
-    <PackageVersion Include="Umbraco.Cms.Web.Common" Version="[$(UmbracoMinimumVersion), $(UmbracoMaximumVersion)]" />
+    <PackageVersion Include="Umbraco.Cms.StaticAssets" Version="$(UmbracoMinimumVersion)" />
+    <PackageVersion Include="Umbraco.Cms.Web.Common" Version="$(UmbracoMinimumVersion)" />
   </ItemGroup>
   <!-- The tests' dependencies. The test sites run the Umbraco release in UmbracoVersion. -->
   <ItemGroup>

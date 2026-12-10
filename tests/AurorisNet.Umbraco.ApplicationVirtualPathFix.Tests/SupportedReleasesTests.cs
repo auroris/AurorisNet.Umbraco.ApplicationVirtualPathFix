@@ -12,11 +12,12 @@ namespace AurorisNet.Umbraco.ApplicationVirtualPathFix.Tests;
 public sealed class SupportedReleasesTests
 {
     /// <summary>
-    /// Checks that <c>UmbracoReleases</c> lists distinct releases oldest first, and that the package's dependency range
-    /// runs from the first of them to the last. The package must embed and accept exactly the same list.
+    /// Checks that <c>UmbracoReleases</c> lists distinct releases oldest first, that the package depends on the first of
+    /// them and later releases, and that it is numbered after the last. The package must embed and accept exactly the same
+    /// list.
     /// </summary>
     [Fact]
-    public void The_package_range_spans_the_listed_releases()
+    public void The_package_follows_the_listed_releases()
     {
         var releases = UmbracoUnderTest.SupportedReleases;
         Assert.NotEmpty(releases);

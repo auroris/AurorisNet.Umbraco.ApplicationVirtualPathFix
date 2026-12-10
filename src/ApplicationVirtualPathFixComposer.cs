@@ -164,8 +164,8 @@ public sealed class ApplicationVirtualPathFixComposer : IComposer
         if (SupportsUmbraco(umbraco))
             return;
 
-        // NuGet's range can admit untested releases between its bounds. Direct references can also override the
-        // dependency range with NU1608, so check the validated list at runtime.
+        // The package's dependencies accept any Umbraco release from the oldest supported one on, including releases
+        // newer than the tested ones, so check the validated list at runtime.
         services.GetRequiredService<ILoggerFactory>().CreateLogger(Name).LogWarning(
             "{Package} supports Umbraco {Supported}, but this site runs Umbraco {Actual}. Some of its fixes patch the "
             + "backoffice scripts of those releases and may not apply. Install a package release that supports the site's "

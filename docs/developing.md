@@ -14,7 +14,7 @@
 
 If a missing fix shows up in browser DevTools as an unprefixed `/umbraco/...` request, check [FIXES.md](FIXES.md) and open an issue with the Umbraco and package versions.
 
-Note: Outside the tested range, NuGet restore fails with `NU1107` (or warns `NU1608` if `Umbraco.Cms.Web.Common` / `Umbraco.Cms.StaticAssets` are referenced directly).
+Note: The package depends on the oldest supported Umbraco release or any later one, so a site on a newer, untested release restores and starts, and the startup log and health check report the release until a package version lists it.
 
 ## Developing
 
@@ -56,10 +56,10 @@ Useful test options:
 1. Update the .NET SDK in `global.json` and workflows if required.
 2. Multi-target (e.g. `net10.0;net11.0`) in the package project, update the test project target and starter kit in `Directory.Build.props`.
 3. Add `src/Patchsets/Umbraco<N>/` and `src/UmbracoVersions/Umbraco<N>/`, registering it in `UmbracoMajor.All`.
-4. Add the first release to `UmbracoReleases`, `UmbracoMaximumVersion`, and `UmbracoVersion` in `Directory.Build.props`.
+4. Add the first release to `UmbracoReleases`, `UmbracoMaximumVersion` (the newest tested release, which numbers the package), and `UmbracoVersion` in `Directory.Build.props`.
 5. Add a matching `<!-- umbraco-releases <major> -->` line and badge update in `README.md`.
 6. Run the tests and update patches as above.
 
 ## Releases
 
-Versions follow `<newest supported Umbraco release>.<count>` (for example `18.3.2.1` and `17.8.2.1`). See the shared [release guide](https://github.com/auroris/AurorisNet.Build/blob/main/docs/releasing.md).
+Versions follow `<newest tested Umbraco release>.<count>` (for example `18.3.2.1` and `17.8.2.1`). See the shared [release guide](https://github.com/auroris/AurorisNet.Build/blob/main/docs/releasing.md).
