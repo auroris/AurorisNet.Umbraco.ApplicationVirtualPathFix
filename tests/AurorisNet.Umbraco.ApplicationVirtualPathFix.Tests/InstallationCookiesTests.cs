@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
+using Microsoft.AspNetCore.Session;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using Umbraco.Cms.Core;
@@ -40,9 +42,9 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
 #pragma warning restore CS0618
         Assert.EndsWith(cookies.Suffix, provider.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
             .Get(IdentityConstants.ApplicationScheme).Cookie.Name);
-        Assert.EndsWith(cookies.Suffix, provider.GetRequiredService<IOptions<SessionOptions>>().Value.Cookie.Name);
-        Assert.EndsWith(cookies.Suffix, provider.GetRequiredService<IOptions<CookieTempDataProviderOptions>>().Value.Cookie.Name);
-        Assert.EndsWith(cookies.Suffix, provider.GetRequiredService<IOptions<AntiforgeryOptions>>().Value.Cookie.Name);
+        Assert.Equal(SessionDefaults.CookieName + cookies.Suffix, provider.GetRequiredService<IOptions<SessionOptions>>().Value.Cookie.Name);
+        Assert.Equal(CookieTempDataProvider.CookieName + cookies.Suffix, provider.GetRequiredService<IOptions<CookieTempDataProviderOptions>>().Value.Cookie.Name);
+        Assert.Equal(AntiforgeryOptions.DefaultCookiePrefix + cookies.Suffix, provider.GetRequiredService<IOptions<AntiforgeryOptions>>().Value.Cookie.Name);
     }
 
     /// <summary>Checks that Apply redirects mismatched virtual-path casing with 307 while keeping method and query.</summary>

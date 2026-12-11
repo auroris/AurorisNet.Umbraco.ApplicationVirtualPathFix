@@ -109,7 +109,7 @@ public sealed class ApplicationVirtualPathFixComposer : IComposer
     /// service to <paramref name="decorate"/>, keeping its lifetime. When no registration exists, returns if
     /// <paramref name="required"/> is <see langword="false"/> and otherwise throws <see cref="InvalidOperationException"/>.
     /// </summary>
-    private static void Decorate<TService>(IServiceCollection services, bool required, Func<IServiceProvider, TService, TService> decorate)
+    internal static void Decorate<TService>(IServiceCollection services, bool required, Func<IServiceProvider, TService, TService> decorate)
         where TService : class
     {
         var inner = services.LastOrDefault(d => d.ServiceType == typeof(TService) && !d.IsKeyedService);
@@ -121,20 +121,14 @@ public sealed class ApplicationVirtualPathFixComposer : IComposer
                 $"{typeof(TService).Name} is not registered; update {nameof(ApplicationVirtualPathFixComposer)} for this Umbraco version.");
         }
 
-        services.Remove(inner);
-        services.Add(new ServiceDescriptor(typeof(TService), provider => decorate(provider, Resolve<TService>(provider, inner)), inner.Lifetime));
-    }
-
-    /// <summary>
-    /// Creates the service <paramref name="descriptor"/> registers, from its instance, factory or implementation type.
-    /// </summary>
-    private static TService Resolve<TService>(IServiceProvider provider, ServiceDescriptor descriptor)
-    {
-        if (descriptor.ImplementationInstance is TService instance)
-            return instance;
-        if (descriptor.ImplementationFactory is not null)
-            return (TService)descriptor.ImplementationFactory(provider);
-        return (TService)ActivatorUtilities.CreateInstance(provider, descriptor.ImplementationType!);
+        var native = inner.ImplementationInstance is { } instance
+            ? ServiceDescriptor.KeyedSingleton(typeof(TService), inner, instance)
+            : inner.ImplementationFactory is { } factory
+                ? ServiceDescriptor.DescribeKeyed(typeof(TService), inner, (provider, _) => factory(provider), inner.Lifetime)
+                : ServiceDescriptor.DescribeKeyed(typeof(TService), inner, inner.ImplementationType!, inner.Lifetime);
+        services[services.IndexOf(inner)] = ServiceDescriptor.Describe(typeof(TService), provider =>
+            decorate(provider, provider.GetRequiredKeyedService<TService>(inner)), inner.Lifetime);
+        services.Add(native);
     }
 
     /// <summary>

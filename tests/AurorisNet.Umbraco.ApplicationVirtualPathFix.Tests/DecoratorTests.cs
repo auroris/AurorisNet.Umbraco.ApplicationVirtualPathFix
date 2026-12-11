@@ -5,6 +5,36 @@ namespace AurorisNet.Umbraco.ApplicationVirtualPathFix.Tests;
 /// <summary>Checks that the package's decorators forward every member of the Umbraco interfaces they implement.</summary>
 public sealed class DecoratorTests
 {
+    /// <summary>A non-disposable decorator still leaves disposal of the original scoped service to the container.</summary>
+    [Fact]
+    public async Task The_scope_disposes_a_decorated_async_disposable()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<IProvider>(_ => new AsyncProvider());
+        ApplicationVirtualPathFixComposer.Decorate<IProvider>(services, true, (_, native) => new WrappedProvider(native));
+        await using var root = services.BuildServiceProvider(validateScopes: true);
+        AsyncProvider native;
+        await using (var scope = root.CreateAsyncScope())
+        {
+            var wrapper = Assert.IsType<WrappedProvider>(scope.ServiceProvider.GetRequiredService<IProvider>());
+            native = Assert.IsType<AsyncProvider>(wrapper.Native);
+            Assert.False(native.Disposed);
+        }
+        Assert.True(native.Disposed);
+    }
+
+    private interface IProvider { }
+    private sealed record WrappedProvider(IProvider Native) : IProvider;
+    private sealed class AsyncProvider : IProvider, IAsyncDisposable
+    {
+        public bool Disposed { get; private set; }
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
+        }
+    }
+
     /// <summary>
     /// Checks that the package's classes implement every member of their Umbraco interfaces themselves, so a decorator
     /// forwards each call to the service it wraps. It also confirms that the detection finds a member left to its

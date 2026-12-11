@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
+using Microsoft.AspNetCore.Session;
 using Microsoft.Extensions.Options;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Configuration.Models;
@@ -93,9 +95,12 @@ public sealed class InstallationCookies
         foreach (var scheme in schemes)
             services.AddOptions<CookieAuthenticationOptions>(scheme).PostConfigure<InstallationCookies>(
                 (options, site) => options.Cookie.Name = (options.Cookie.Name ?? CookieAuthenticationDefaults.CookiePrefix + scheme) + site.Suffix);
-        services.AddOptions<SessionOptions>().PostConfigure<InstallationCookies>((options, site) => options.Cookie.Name += site.Suffix);
-        services.AddOptions<CookieTempDataProviderOptions>().PostConfigure<InstallationCookies>((options, site) => options.Cookie.Name += site.Suffix);
-        services.AddOptions<AntiforgeryOptions>().PostConfigure<InstallationCookies>((options, site) => options.Cookie.Name += site.Suffix);
+        services.AddOptions<SessionOptions>().PostConfigure<InstallationCookies>((options, site) =>
+            options.Cookie.Name = (options.Cookie.Name ?? SessionDefaults.CookieName) + site.Suffix);
+        services.AddOptions<CookieTempDataProviderOptions>().PostConfigure<InstallationCookies>((options, site) =>
+            options.Cookie.Name = (options.Cookie.Name ?? CookieTempDataProvider.CookieName) + site.Suffix);
+        services.AddOptions<AntiforgeryOptions>().PostConfigure<InstallationCookies>((options, site) =>
+            options.Cookie.Name = (options.Cookie.Name ?? AntiforgeryOptions.DefaultCookiePrefix) + site.Suffix);
     }
 
     /// <summary>
