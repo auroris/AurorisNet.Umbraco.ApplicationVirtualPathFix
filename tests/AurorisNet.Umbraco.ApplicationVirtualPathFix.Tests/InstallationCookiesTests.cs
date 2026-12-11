@@ -35,6 +35,11 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         using var provider = services.BuildServiceProvider();
 
         var cookies = provider.GetRequiredService<InstallationCookies>();
+        var sibling = new InstallationCookies(configuration, new TestHostingEnvironment("/other", "My Portal!", @"C:\sites\portal"));
+        Assert.NotEqual(cookies.Suffix, sibling.Suffix);
+        Assert.Equal(CookieSecurePolicy.SameAsRequest, provider.GetRequiredService<IOptions<SessionOptions>>().Value.Cookie.SecurePolicy);
+        Assert.Equal(CookieSecurePolicy.SameAsRequest, provider.GetRequiredService<IOptions<CookieTempDataProviderOptions>>().Value.Cookie.SecurePolicy);
+        Assert.Equal(CookieSecurePolicy.SameAsRequest, provider.GetRequiredService<IOptions<AntiforgeryOptions>>().Value.Cookie.SecurePolicy);
         Assert.Matches("^-my-portal-[0-9a-f]{12}$", cookies.Suffix);
         Assert.EndsWith(cookies.Suffix, provider.GetRequiredService<IOptions<SecuritySettings>>().Value.AuthCookieName);
 #pragma warning disable CS0618

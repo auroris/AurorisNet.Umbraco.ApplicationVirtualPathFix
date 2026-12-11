@@ -43,6 +43,7 @@ public sealed class InstallationCookies
         if (Guid.TryParse(id, out var guid)) id = guid.ToString("D");
         // Hosts without a configured Global:Id fall back to their physical and virtual paths.
         if (string.IsNullOrEmpty(id)) id = hosting.ApplicationPhysicalPath + "\n" + _virtualPath;
+        else if (_virtualPath.HasValue) id += "\n" + _virtualPath;
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(id));
         Suffix = "-" + name + "-" + Convert.ToHexStringLower(hash.AsSpan(0, 6));
 
@@ -96,11 +97,20 @@ public sealed class InstallationCookies
             services.AddOptions<CookieAuthenticationOptions>(scheme).PostConfigure<InstallationCookies>(
                 (options, site) => options.Cookie.Name = (options.Cookie.Name ?? CookieAuthenticationDefaults.CookiePrefix + scheme) + site.Suffix);
         services.AddOptions<SessionOptions>().PostConfigure<InstallationCookies>((options, site) =>
-            options.Cookie.Name = (options.Cookie.Name ?? SessionDefaults.CookieName) + site.Suffix);
+        {
+            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+            options.Cookie.Name = (options.Cookie.Name ?? SessionDefaults.CookieName) + site.Suffix;
+        });
         services.AddOptions<CookieTempDataProviderOptions>().PostConfigure<InstallationCookies>((options, site) =>
-            options.Cookie.Name = (options.Cookie.Name ?? CookieTempDataProvider.CookieName) + site.Suffix);
+        {
+            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+            options.Cookie.Name = (options.Cookie.Name ?? CookieTempDataProvider.CookieName) + site.Suffix;
+        });
         services.AddOptions<AntiforgeryOptions>().PostConfigure<InstallationCookies>((options, site) =>
-            options.Cookie.Name = (options.Cookie.Name ?? AntiforgeryOptions.DefaultCookiePrefix) + site.Suffix);
+        {
+            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+            options.Cookie.Name = (options.Cookie.Name ?? AntiforgeryOptions.DefaultCookiePrefix) + site.Suffix;
+        });
     }
 
     /// <summary>

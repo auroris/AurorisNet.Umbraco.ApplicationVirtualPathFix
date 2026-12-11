@@ -74,7 +74,7 @@ internal sealed class VirtualPathImportMapService(IPackageManifestService inner,
     private static string Rewrite(string value, string virtualPath)
     {
         var isRootAbsolute = value.StartsWith('/') && !value.StartsWith("//", StringComparison.Ordinal);
-        var alreadyPrefixed = value.StartsWith(virtualPath + "/", StringComparison.Ordinal);
+        var alreadyPrefixed = value.StartsWith(virtualPath + "/", StringComparison.OrdinalIgnoreCase);
         return isRootAbsolute && !alreadyPrefixed ? virtualPath + value : value;
     }
 }

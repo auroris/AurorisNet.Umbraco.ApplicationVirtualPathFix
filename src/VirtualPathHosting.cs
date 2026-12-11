@@ -69,6 +69,6 @@ public static class VirtualPathHosting
     {
         // Umbraco accepts these settings with or without a leading slash.
         var rooted = path.StartsWith('/') ? path : "/" + path;
-        return rooted.StartsWith(prefix + "/", StringComparison.Ordinal) ? rooted : prefix + rooted;
+        return rooted.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase) ? rooted : prefix + rooted;
     }
 }
