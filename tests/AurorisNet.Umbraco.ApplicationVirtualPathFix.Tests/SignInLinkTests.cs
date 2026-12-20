@@ -40,11 +40,15 @@ public sealed class SignInLinkTests
     /// <summary>
     /// Checks that a link that already has the virtual path, in any casing, and every link of a site at the root come
     /// back as the same <see cref="Uri"/>, so a release of Umbraco that adds the prefix itself is not prefixed twice.
+    /// A prefix with a space, a <c>#</c> or a letter outside ASCII is percent-encoded in such a link.
     /// </summary>
     [Theory]
     [InlineData("/portal", "https://site.test/portal/umbraco/login")]
     [InlineData("/portal", "https://site.test/PORTAL/umbraco/login")]
     [InlineData("/a/b", "https://site.test/a/b/umbraco/login")]
+    [InlineData("/teams/Project #1", "https://site.test/teams/Project%20%231/umbraco/login")]
+    [InlineData("/teams/Project #1", "https://site.test/Teams/project%20%231/umbraco/login")]
+    [InlineData("/caf\u00e9 #1", "https://site.test/caf%c3%a9%20%231/umbraco/login")]
     [InlineData("/", "https://site.test/umbraco/login")]
     public void Links_that_need_no_prefix_come_back_unchanged(string prefix, string link)
     {

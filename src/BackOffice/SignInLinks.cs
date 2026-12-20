@@ -42,8 +42,10 @@ internal static class SignInLinks
     /// </summary>
     internal static Attempt<Uri, UserOperationStatus> WithVirtualPath(Attempt<Uri, UserOperationStatus> attempt, IHostingEnvironment hosting)
     {
+        // A link's path is percent-encoded and the prefix is not, so compare the decoded path: a prefix such as
+        // "/teams/Project #1" stands in a link as "/teams/Project%20%231".
         if (!attempt.Success || attempt.Result is not { } uri || VirtualPathHosting.Prefix(hosting) is not { } prefix
-            || uri.AbsolutePath.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            || Uri.UnescapeDataString(uri.AbsolutePath).StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
             return attempt;
 
         return Attempt.SucceedWithStatus(attempt.Status, new UriBuilder(uri) { Path = prefix + uri.AbsolutePath }.Uri);
