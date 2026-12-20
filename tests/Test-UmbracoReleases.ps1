@@ -10,7 +10,8 @@ release at the same time. Builds run one at a time because Umbraco's build targe
 the project folder, and parallel restores can collide in the NuGet cache. Each release's quick tests run in one process,
 and each browser case runs in a process of its own, because Umbraco 17 keeps the first site's services for the whole
 process. Every process has its own temporary folder. Prints one line per release and exits with 1 when any release
-fails.
+fails. For each failure it also prints why: the failed tests with their messages, stacks and output as the log has them,
+or the end of the log when no test reported a failure.
 
 .PARAMETER Releases
 The Umbraco releases to test, such as 18.2.1. Defaults to every release in UmbracoReleases.
@@ -79,7 +80,7 @@ $built = foreach ($release in $Releases) {
     Write-Host "Building for Umbraco $release"
     dotnet build $project -c $Configuration --artifacts-path (Join-Path $folder 'artifacts') "-p:UmbracoVersion=$release" -nologo *> $log
     if ($LASTEXITCODE -eq 0) { $release }
-    else { $results.Add([pscustomobject]@{ Release = $release; Case = $null; Result = 'build failed'; Tests = ''; Log = $log; Failed = @() }) }
+    else { $results.Add([pscustomobject]@{ Release = $release; Case = $null; Result = 'build failed'; Tests = ''; Log = $log; Failed = @(); Detail = @(Get-Content $log -Tail 60) }) }
 }
 
 # Run each case in its own process, so environment variables and Umbraco's process-wide state stay apart.
@@ -106,6 +107,12 @@ $test = {
     # The other browser cases skip, so a browser case passes only when its own test succeeded.
     $ran = -not $case -or @($counts | Where-Object { $_.Matches[0].Groups[1].Value -eq 'succeeded' -and $_.Matches[0].Groups[2].Value -ne '0' }).Count -gt 0
     if ($exitCode -eq 0 -and -not $ran) { $failed += 'No test ran for this case.' }
+    # The part of the log that says why the run failed: everything from the first failed test, which has each failed
+    # test's message, stack and output, or the end of the log when no test reported a failure, as after a crash. A
+    # browser case's output can run to hundreds of lines of page snapshots, so a long part keeps its start and its end.
+    $first = @($lines | Select-String -Pattern '^failed ' | Select-Object -First 1)
+    $detail = @($first ? $lines[($first[0].LineNumber - 1)..($lines.Count - 1)] : ($lines | Select-Object -Last 60))
+    if ($detail.Count -gt 160) { $detail = @($detail[0..79]) + "... $($detail.Count - 160) lines left out ..." + @($detail[-80..-1]) }
     [pscustomobject]@{
         Release = $release
         Case = $case
@@ -113,6 +120,7 @@ $test = {
         Tests = ($counts | ForEach-Object { $_.Line.Trim() }) -join ', '
         Log = $log
         Failed = $failed
+        Detail = $exitCode -eq 0 -and $ran ? @() : $detail
     }
 }
 $jobs = foreach ($release in $built) {
@@ -145,6 +153,9 @@ $summary | Sort-Object { [version] $_.Release } | Format-Table Release, Result, 
 foreach ($outcome in $results | Where-Object Result -ne 'passed' | Sort-Object -Stable { [version] $_.Release }) {
     Write-Host "Umbraco $($outcome.Release)$($outcome.Case ? ", case $($outcome.Case)" : '') $($outcome.Result): $($outcome.Log)"
     $outcome.Failed | ForEach-Object { Write-Host "  $_" }
+    # The log lies in an artifact, so print its telling part here, where the run's own page shows it. The bar keeps a
+    # line of test or page output that starts with :: from reaching a CI runner as a workflow command.
+    $outcome.Detail | ForEach-Object { Write-Host "    | $_" }
 }
 if ($SummaryPath) {
     $records = foreach ($line in $summary | Sort-Object { [version] $_.Release }) {
