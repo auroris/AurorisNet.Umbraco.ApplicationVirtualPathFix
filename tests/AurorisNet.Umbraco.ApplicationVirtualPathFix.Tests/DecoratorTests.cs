@@ -2,7 +2,10 @@ using AurorisNet.Umbraco.ApplicationVirtualPathFix.Composition;
 
 namespace AurorisNet.Umbraco.ApplicationVirtualPathFix.Tests;
 
-/// <summary>Checks that the package's decorators forward every member of the Umbraco interfaces they implement.</summary>
+/// <summary>
+/// Checks that the package's decorators replace the right registration, keep its lifetime, and forward every member of
+/// the Umbraco interfaces they implement.
+/// </summary>
 public sealed class DecoratorTests
 {
     /// <summary>A non-disposable decorator still leaves disposal of the original scoped service to the container.</summary>
@@ -23,8 +26,86 @@ public sealed class DecoratorTests
         Assert.True(native.Disposed);
     }
 
+    /// <summary>
+    /// Checks that a service registered by type, as Umbraco registers the services the package decorates, is wrapped and
+    /// keeps its lifetime: one instance for a singleton, one in each scope for a scoped service, and a new one on every
+    /// request for a transient service.
+    /// </summary>
+    [Theory]
+    [InlineData(ServiceLifetime.Singleton)]
+    [InlineData(ServiceLifetime.Scoped)]
+    [InlineData(ServiceLifetime.Transient)]
+    public void A_service_registered_by_type_is_wrapped_and_keeps_its_lifetime(ServiceLifetime lifetime)
+    {
+        var services = new ServiceCollection();
+        services.Add(ServiceDescriptor.Describe(typeof(IProvider), typeof(PlainProvider), lifetime));
+        ApplicationVirtualPathFixComposer.Decorate<IProvider>(services, true, (_, native) => new WrappedProvider(native));
+        using var root = services.BuildServiceProvider(validateScopes: true);
+        using var scope = root.CreateScope();
+        using var otherScope = root.CreateScope();
+
+        var first = Assert.IsType<WrappedProvider>(scope.ServiceProvider.GetRequiredService<IProvider>());
+        var second = Assert.IsType<WrappedProvider>(scope.ServiceProvider.GetRequiredService<IProvider>());
+        var elsewhere = Assert.IsType<WrappedProvider>(otherScope.ServiceProvider.GetRequiredService<IProvider>());
+
+        Assert.IsType<PlainProvider>(first.Native);
+        Assert.Equal(lifetime != ServiceLifetime.Transient, ReferenceEquals(first, second));
+        Assert.Equal(lifetime != ServiceLifetime.Transient, ReferenceEquals(first.Native, second.Native));
+        Assert.Equal(lifetime == ServiceLifetime.Singleton, ReferenceEquals(first, elsewhere));
+        Assert.Equal(lifetime == ServiceLifetime.Singleton, ReferenceEquals(first.Native, elsewhere.Native));
+    }
+
+    /// <summary>
+    /// Checks that only the last unkeyed registration is wrapped, where it stands, because that is the one a site
+    /// resolves. An earlier registration and a keyed one stay as they are, and a service registered as an instance is
+    /// wrapped around that instance.
+    /// </summary>
+    [Fact]
+    public void Only_the_last_unkeyed_registration_is_wrapped()
+    {
+        var first = new PlainProvider();
+        var last = new PlainProvider();
+        var keyed = new PlainProvider();
+        var services = new ServiceCollection();
+        services.AddSingleton<IProvider>(first);
+        services.AddSingleton<IProvider>(last);
+        services.AddKeyedSingleton<IProvider>("keyed", keyed);
+        ApplicationVirtualPathFixComposer.Decorate<IProvider>(services, true, (_, native) => new WrappedProvider(native));
+        using var root = services.BuildServiceProvider(validateScopes: true);
+
+        var all = root.GetServices<IProvider>().ToArray();
+
+        Assert.Equal(2, all.Length);
+        Assert.Same(first, all[0]);
+        Assert.Same(last, Assert.IsType<WrappedProvider>(all[1]).Native);
+        Assert.Same(all[1], root.GetRequiredService<IProvider>());
+        Assert.Same(keyed, root.GetRequiredKeyedService<IProvider>("keyed"));
+    }
+
+    /// <summary>
+    /// Checks that decorating a service nobody registered changes nothing when the service is optional, as the sign-in
+    /// link providers are on a site without the management API, and otherwise fails with an error that names the
+    /// service. A keyed registration does not count as the service.
+    /// </summary>
+    [Fact]
+    public void A_missing_service_is_an_error_only_when_the_package_requires_it()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton<IProvider>("keyed", new PlainProvider());
+        var keyed = Assert.Single(services);
+
+        ApplicationVirtualPathFixComposer.Decorate<IProvider>(services, false, (_, native) => new WrappedProvider(native));
+        Assert.Same(keyed, Assert.Single(services));
+
+        var error = Assert.Throws<InvalidOperationException>(
+            () => ApplicationVirtualPathFixComposer.Decorate<IProvider>(services, true, (_, native) => new WrappedProvider(native)));
+        Assert.Contains(nameof(IProvider), error.Message, StringComparison.Ordinal);
+        Assert.Same(keyed, Assert.Single(services));
+    }
+
     private interface IProvider { }
     private sealed record WrappedProvider(IProvider Native) : IProvider;
+    private sealed class PlainProvider : IProvider { }
     private sealed class AsyncProvider : IProvider, IAsyncDisposable
     {
         public bool Disposed { get; private set; }

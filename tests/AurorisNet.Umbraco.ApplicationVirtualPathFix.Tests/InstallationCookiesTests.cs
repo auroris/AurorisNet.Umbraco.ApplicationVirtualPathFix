@@ -7,10 +7,13 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.AspNetCore.Session;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Configuration.Models;
+using Umbraco.Cms.Web.Common.Hosting;
 using IHostingEnvironment = Umbraco.Cms.Core.Hosting.IHostingEnvironment;
 
 namespace AurorisNet.Umbraco.ApplicationVirtualPathFix.Tests;
@@ -67,6 +70,141 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         Assert.False(reached);
         Assert.Equal(StatusCodes.Status307TemporaryRedirect, context.Response.StatusCode);
         Assert.Equal("/portal/orders/new?return=%2Fhome", context.Response.Headers.Location.ToString());
+    }
+
+    /// <summary>
+    /// Checks the suffixes of two known installations exactly. Every cookie name and browser storage key of a site
+    /// carries its suffix, so a change in how the suffix is derived signs every user out when the package is updated.
+    /// </summary>
+    [Fact]
+    public void The_suffix_of_a_known_installation_does_not_change()
+    {
+        const string id = "11111111-2222-3333-4444-555555555555";
+        Assert.Equal("-my-portal-e0f49f1ddd19", CreateCookies("/portal", "My Portal!", id: id).Suffix);
+        Assert.Equal("-site-666ff6ccaa5b", CreateCookies("/", "", id: id).Suffix);
+    }
+
+    /// <summary>
+    /// Checks the readable part of the suffix: the site name in lower-case letters and digits with single hyphens
+    /// between them, cut to 32 characters with no hyphen at either end, and <c>site</c> for a name that has neither.
+    /// </summary>
+    [Theory]
+    [InlineData("My Portal!", "my-portal")]
+    [InlineData("  Tools & Reports (v2)  ", "tools-reports-v2")]
+    [InlineData("", "site")]
+    [InlineData("!!!", "site")]
+    [InlineData("0123456789012345678901234567890123456789", "01234567890123456789012345678901")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbb", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    public void The_suffix_names_the_site_in_characters_a_cookie_name_allows(string siteName, string expected)
+    {
+        Assert.Matches("^-" + expected + "-[0-9a-f]{12}$", CreateCookies("/portal", siteName).Suffix);
+    }
+
+    /// <summary>
+    /// Checks what tells two installations apart. With <c>Umbraco:CMS:Global:Id</c> it is that ID, however the GUID is
+    /// written and wherever the site's folder is; without it, the site's folder. Either way the virtual path counts too,
+    /// with or without a trailing slash, so sites that share an ID or a folder still get their own cookies.
+    /// </summary>
+    [Fact]
+    public void The_suffix_identifies_the_installation_by_its_id_or_folder_and_its_virtual_path()
+    {
+        const string id = "11111111-2222-3333-4444-aaaaaaaaaaaa";
+        var configured = CreateCookies("/portal", "Portal", id: id).Suffix;
+        Assert.Equal(configured, CreateCookies("/portal", "Portal", id: "{" + id.ToUpperInvariant() + "}").Suffix);
+        Assert.Equal(configured, CreateCookies("/portal", "Portal", id: " " + id.Replace("-", "") + " ").Suffix);
+        Assert.Equal(configured, CreateCookies("/portal/", "Portal", id: id).Suffix);
+        Assert.Equal(configured, CreateCookies("/portal", "Portal", id: id, physicalPath: @"D:\moved").Suffix);
+        Assert.NotEqual(configured, CreateCookies("/portal", "Portal", id: "11111111-2222-3333-4444-bbbbbbbbbbbb").Suffix);
+        Assert.NotEqual(configured, CreateCookies("/other", "Portal", id: id).Suffix);
+        Assert.NotEqual(configured, CreateCookies("/", "Portal", id: id).Suffix);
+
+        var unconfigured = CreateCookies("/portal", "Portal", physicalPath: @"C:\sites\one").Suffix;
+        Assert.NotEqual(configured, unconfigured);
+        Assert.Equal(unconfigured, CreateCookies("/portal", "Portal", physicalPath: @"C:\sites\one").Suffix);
+        Assert.NotEqual(unconfigured, CreateCookies("/portal", "Portal", physicalPath: @"C:\sites\two").Suffix);
+        Assert.NotEqual(unconfigured, CreateCookies("/other", "Portal", physicalPath: @"C:\sites\one").Suffix);
+    }
+
+    /// <summary>
+    /// Checks which requests Apply redirects: those whose first segments are the virtual path in another casing, whether
+    /// the prefix is still in the path or the host has moved it into the path base. The configured spelling, a path that
+    /// only starts with the prefix's text, a request outside the virtual path and every request to a site at the root
+    /// go on to the rest of the pipeline.
+    /// </summary>
+    [Theory]
+    [InlineData("/portal", "", "/Portal", "/portal")]
+    [InlineData("/portal", "", "/PORTAL/", "/portal/")]
+    [InlineData("/portal", "/PORTAL", "/orders/new", "/portal/orders/new")]
+    [InlineData("/a/b", "", "/A/b/page", "/a/b/page")]
+    [InlineData("/portal", "", "/portal/Orders", null)]
+    [InlineData("/portal", "/portal", "/Orders", null)]
+    [InlineData("/portal", "", "/PORTALX", null)]
+    [InlineData("/portal", "", "/PORTAL-other/x", null)]
+    [InlineData("/portal", "", "/", null)]
+    [InlineData("/", "", "/PORTAL/x", null)]
+    public async Task Apply_redirects_only_another_casing_of_the_virtual_path(string virtualPath, string pathBase, string path, string? location)
+    {
+        var cookies = CreateCookies(virtualPath, "Portal");
+        var context = new DefaultHttpContext();
+        context.Request.PathBase = pathBase;
+        context.Request.Path = path;
+        var reached = false;
+        await cookies.Apply(context, _ => { reached = true; return Task.CompletedTask; });
+
+        Assert.Equal(location is null, reached);
+        Assert.Equal(location is null ? StatusCodes.Status200OK : StatusCodes.Status307TemporaryRedirect, context.Response.StatusCode);
+        Assert.Equal(location ?? "", context.Response.Headers.Location.ToString());
+    }
+
+    /// <summary>
+    /// Checks which outgoing cookies Apply moves from the root to the virtual path: those with the installation's suffix
+    /// in their name, also in front of an ending such as <c>_EXPOSED</c>. A cookie that names its own path keeps it, and
+    /// a cookie without the suffix is not the installation's to move. A request that reached the site outside the path
+    /// base gets the configured virtual path, so the cookie still stays with this installation.
+    /// </summary>
+    [Theory]
+    [InlineData("/portal")]
+    [InlineData("")]
+    public async Task Apply_scopes_only_the_installations_cookies_that_have_the_default_path(string pathBase)
+    {
+        var cookies = CreateCookies("/portal", "Portal");
+        var context = new DefaultHttpContext();
+        context.Request.PathBase = pathBase;
+        context.Request.Path = "/page";
+        await cookies.Apply(context, ctx =>
+        {
+            ctx.Response.Cookies.Append("UMB_UCONTEXT" + cookies.Suffix + "_EXPOSED", "1");
+            ctx.Response.Cookies.Append(Constants.Web.PreviewCookieName, "active", new CookieOptions { Path = "/portal/umbraco" });
+            ctx.Response.Cookies.Append("theme", "dark");
+            return Task.CompletedTask;
+        });
+
+        var paths = SetCookies(context).ToDictionary(cookie => cookie.Name.ToString(), cookie => cookie.Path.ToString());
+        Assert.Equal(3, paths.Count);
+        Assert.Equal("/portal", paths["UMB_UCONTEXT" + cookies.Suffix + "_EXPOSED"]);
+        Assert.Equal("/portal/umbraco", paths[Constants.Web.PreviewCookieName + cookies.Suffix]);
+        Assert.Equal("/", paths["theme"]);
+    }
+
+    /// <summary>
+    /// Checks that a site at the root, which has no virtual path to scope cookies to, still gives its fixed-name cookies
+    /// the installation's suffix and leaves them at the root.
+    /// </summary>
+    [Fact]
+    public async Task A_site_at_the_root_renames_cookies_and_leaves_their_path()
+    {
+        var cookies = CreateCookies("/", "Root");
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/page";
+        await cookies.Apply(context, ctx =>
+        {
+            ctx.Response.Cookies.Append(Constants.Web.PreviewCookieName, "active");
+            return Task.CompletedTask;
+        });
+
+        var preview = Assert.Single(SetCookies(context));
+        Assert.Equal(Constants.Web.PreviewCookieName + cookies.Suffix, preview.Name.ToString());
+        Assert.Equal("/", preview.Path.ToString());
     }
 
     /// <summary>Checks that Apply isolates built-in and host-added fixed cookies and scopes paths to the mount.</summary>
@@ -131,13 +269,101 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         Assert.Contains($"\"umb:auth:redirect{firstCookies.Suffix}\"", utilsReader.ReadToEnd());
     }
 
-    private static InstallationCookies CreateCookies(string virtualPath, string siteName, string? extraCookie = null, string? id = null)
+    /// <summary>
+    /// Checks that the log names each key or call that Umbraco's auth module no longer contains, as a later Umbraco
+    /// release may rename one, because sites that share a hostname then share that part of their sign-in state again.
+    /// What the module still contains is scoped as before.
+    /// </summary>
+    [Fact]
+    public void BackOfficeAuthFiles_reports_what_a_changed_auth_module_no_longer_contains()
+    {
+        const string authPath = "/umbraco/backoffice/packages/core/auth/index.js";
+        var cookies = CreateCookies("/portal", "Portal");
+        // This module has renamed the PKCE key and opens no popup.
+        var files = new ModuleFiles(new Dictionary<string, string>
+        {
+            [authPath] = "const keys = [\"umb:auth\", \"umb:token-refresh\", \"umb:pkce-state\"];",
+            ["/umbraco/backoffice/packages/core/utils/index.js"] = "const key = \"umb:auth:redirect\";",
+        });
+        using var warnings = new RecordedWarnings();
+
+        var scoped = new BackOfficeAuthFiles(files, cookies, warnings);
+
+        Assert.Equal(2, warnings.Messages.Count);
+        Assert.Contains(warnings.Messages, message => message.Contains("\"umb:pkce\" in Umbraco auth module", StringComparison.Ordinal));
+        Assert.Contains(warnings.Messages, message => message.Contains("window.open( in Umbraco auth module", StringComparison.Ordinal));
+        using var reader = new StreamReader(scoped.GetFileInfo(authPath).CreateReadStream(), Encoding.UTF8);
+        Assert.StartsWith($"const keys = [\"umb:auth{cookies.Suffix}\", \"umb:token-refresh{cookies.Suffix}\", \"umb:pkce-state\"];",
+            reader.ReadToEnd(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Checks the real backoffice path generator, which the other tests replace with a fixed one. It keeps Umbraco's
+    /// paths under the virtual path, and its cache-busting hash differs from Umbraco's own and follows the scoped auth
+    /// modules: the same for the same installation on every start and server, and another for another installation, so
+    /// a browser never runs a cached module that carries another installation's keys.
+    /// </summary>
+    [Fact]
+    public void The_cache_bust_hash_follows_the_scoped_auth_modules_and_keeps_Umbracos_paths()
+    {
+        var hosting = new TestHostingEnvironment("/portal");
+        var version = new TestUmbracoVersion(UmbracoUnderTest.Release);
+        BackOfficePaths Paths(string id) => new(hosting, version, new BackOfficeAuthFiles(assets.Files, CreateCookies("/portal", "Portal", id: id)));
+
+        var paths = Paths("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+
+        Assert.Equal("/portal/umbraco", paths.BackOfficePath);
+        Assert.Equal("/portal/umbraco/backoffice", paths.BackOfficeVirtualDirectory);
+        Assert.Matches("^[0-9a-f]{64}$", paths.BackOfficeCacheBustHash);
+        Assert.Equal("/portal/umbraco/backoffice/" + paths.BackOfficeCacheBustHash, paths.BackOfficeAssetsPath);
+        Assert.Equal(paths.BackOfficeCacheBustHash, Paths("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").BackOfficeCacheBustHash);
+        Assert.NotEqual(paths.BackOfficeCacheBustHash, Paths("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb").BackOfficeCacheBustHash);
+        Assert.NotEqual(new UmbracoBackOfficePathGenerator(hosting, version).BackOfficeCacheBustHash, paths.BackOfficeCacheBustHash);
+    }
+
+    /// <summary>Reads the cookies the response sets.</summary>
+    private static SetCookieHeaderValue[] SetCookies(HttpContext context)
+        => context.Response.Headers.SetCookie.Select(value => SetCookieHeaderValue.Parse(value!)).ToArray();
+
+    /// <summary>
+    /// Creates the cookies of a site named <paramref name="siteName"/> under <paramref name="virtualPath"/>, with
+    /// <paramref name="id"/> as its <c>Umbraco:CMS:Global:Id</c> when given, and in the folder
+    /// <paramref name="physicalPath"/> or one named after the site.
+    /// </summary>
+    private static InstallationCookies CreateCookies(string virtualPath, string siteName, string? extraCookie = null, string? id = null,
+        string? physicalPath = null)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(id is null ? [] : new Dictionary<string, string?> { ["Umbraco:CMS:Global:Id"] = id })
             .Build();
         var options = new InstallationCookiesOptions();
         if (extraCookie is not null) options.AdditionalCookieNames.Add(extraCookie);
-        return new InstallationCookies(config, new TestHostingEnvironment(virtualPath, siteName, @"C:\sites\" + siteName), Options.Create(options));
+        return new InstallationCookies(config, new TestHostingEnvironment(virtualPath, siteName, physicalPath ?? @"C:\sites\" + siteName),
+            Options.Create(options));
+    }
+
+    /// <summary>Serves <paramref name="modules"/>, each script's text by its web root path, and no other file.</summary>
+    private sealed class ModuleFiles(Dictionary<string, string> modules) : IFileProvider
+    {
+        /// <summary>Returns the script at <paramref name="subpath"/>, or a missing file.</summary>
+        public IFileInfo GetFileInfo(string subpath)
+            => modules.TryGetValue(subpath, out var script) ? new Module(subpath, Encoding.UTF8.GetBytes(script)) : new NotFoundFileInfo(subpath);
+        /// <summary>Lists nothing, because the modules are read by path.</summary>
+        public IDirectoryContents GetDirectoryContents(string subpath) => NotFoundDirectoryContents.Singleton;
+        /// <summary>Returns a token that never changes.</summary>
+        public IChangeToken Watch(string filter) => NullChangeToken.Singleton;
+    }
+
+    /// <summary>A script held in memory, at <paramref name="path"/> in the web root.</summary>
+    private sealed class Module(string path, byte[] bytes) : IFileInfo
+    {
+        public bool Exists => true;
+        public bool IsDirectory => false;
+        public string Name => Path.GetFileName(path);
+        public long Length => bytes.LongLength;
+        public DateTimeOffset LastModified => DateTimeOffset.UnixEpoch;
+        public string? PhysicalPath => null;
+        /// <summary>Opens a read-only stream over the script.</summary>
+        public Stream CreateReadStream() => new MemoryStream(bytes, writable: false);
     }
 }

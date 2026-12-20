@@ -61,7 +61,8 @@ internal sealed class TestHostingEnvironment(string prefix, string? siteName = n
     public string ApplicationId => throw new NotSupportedException();
     public string ApplicationPhysicalPath => physicalPath ?? throw new NotSupportedException();
     public string LocalTempPath => throw new NotSupportedException();
-    public bool IsDebugMode => throw new NotSupportedException();
+    // Umbraco's path generator reads this to choose between a hash of its version and one that changes on every start.
+    public bool IsDebugMode => false;
     public bool IsHosted => throw new NotSupportedException();
     public Uri ApplicationMainUrl => throw new NotSupportedException();
     /// <summary>Throws <see cref="NotSupportedException"/>, because the tests map no physical paths.</summary>

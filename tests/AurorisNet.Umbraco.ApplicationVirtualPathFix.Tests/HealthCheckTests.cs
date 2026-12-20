@@ -34,6 +34,19 @@ public sealed class HealthCheckTests
     }
 
     /// <summary>
+    /// Checks that a check run before Umbraco's pipeline has started says that the files are not patched yet, as a
+    /// warning in place of the patched-files result. It must not report success for files nobody has patched.
+    /// </summary>
+    [Fact]
+    public async Task Before_the_pipeline_starts_the_check_says_the_files_are_not_patched_yet()
+    {
+        var results = await CheckAsync("/portal", "/portal", new VirtualPathStatus(), UmbracoUnderTest.Release);
+        Assert.Equal([StatusResultType.Success, StatusResultType.Success, StatusResultType.Warning, StatusResultType.Success],
+            results.Select(result => result.ResultType));
+        Assert.Contains("have not been patched yet", results[2].Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Checks that each problem gets its own result, in order: a version warning, a path base error that mentions
     /// <c>X-Forwarded-Prefix</c>, an error for the unapplied change, and a warning that counts the requests outside the
     /// virtual path and names the latest.

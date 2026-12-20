@@ -18,7 +18,8 @@ namespace AurorisNet.Umbraco.ApplicationVirtualPathFix.Tests;
 public sealed class MiddlewareTests(AssetPatchTests.Assets assets) : IClassFixture<AssetPatchTests.Assets>
 {
     /// <summary>
-    /// Checks the casing of the backoffice base URL, including navigation to a deeper route with a query string.
+    /// Checks the casing of the backoffice base URL, including navigation to a deeper route with a query string. Only a
+    /// GET or HEAD is redirected, because a browser repeats a redirected POST as a GET without its body.
     /// </summary>
     [Theory]
     [InlineData("/PORTAL/umbraco?code=a%2Fb&state=x", "text/html", "/portal/umbraco?code=a%2Fb&state=x")]
@@ -29,7 +30,11 @@ public sealed class MiddlewareTests(AssetPatchTests.Assets assets) : IClassFixtu
     [InlineData("/PORTAL/UMBRACO/backoffice/hash/example.js", "application/javascript", null)]
     [InlineData("/PORTAL/content", "text/html", null)]
     [InlineData("/portal/UmbracoForms", "text/html", null)]
-    public async Task Only_backoffice_navigations_canonicalize_base_url_casing(string path, string accept, string? location)
+    [InlineData("/PORTAL/umbraco/section/content", "text/html", "/portal/umbraco/section/content", "HEAD")]
+    [InlineData("/PORTAL/Umbraco/section/content", "text/html", null, "POST")]
+    [InlineData("/portal/UMBRACO", "text/html", null, "DELETE")]
+    public async Task Only_backoffice_navigations_canonicalize_base_url_casing(string path, string accept, string? location,
+        string method = "GET")
     {
         using var services = new ServiceCollection()
             .AddSingleton<IBackOfficePathGenerator>(new TestBackOfficePaths("/portal")).BuildServiceProvider();
@@ -40,7 +45,7 @@ public sealed class MiddlewareTests(AssetPatchTests.Assets assets) : IClassFixtu
         app.Run(_ => { reachedHandler = true; return Task.CompletedTask; });
         var url = new Uri("http://site.test" + path);
         var context = new DefaultHttpContext();
-        context.Request.Method = HttpMethods.Get;
+        context.Request.Method = method;
         context.Request.Path = url.AbsolutePath;
         context.Request.QueryString = new QueryString(url.Query);
         context.Request.Headers.Accept = accept;
@@ -102,6 +107,49 @@ public sealed class MiddlewareTests(AssetPatchTests.Assets assets) : IClassFixtu
             using var reader = new StreamReader(new GZipStream(stream, CompressionMode.Decompress));
             Assert.Contains(expected, await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
         }
+        await app.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Checks over HTTP that a redirect from a basic-auth route reaches the browser with the virtual path once. MVC adds
+    /// the path base to these routes, which already contain the prefix, and a visitor sent to the doubled path is
+    /// redirected to the login page again without end. The rest of the URL stays exactly as it is, and so does every
+    /// other redirect: a path that only starts with the doubled route's text, a correct path and another site's URL.
+    /// </summary>
+    [Theory]
+    [InlineData("/portal/portal/umbraco/basic-auth/login?returnPath=%2Fportal%2Fa%20b", "/portal/umbraco/basic-auth/login?returnPath=%2Fportal%2Fa%20b")]
+    [InlineData("/portal/portal/umbraco/basic-auth/2fa", "/portal/umbraco/basic-auth/2fa")]
+    [InlineData("/portal/portal/umbraco/basic-auth", "/portal/umbraco/basic-auth")]
+    [InlineData("/portal/portal/umbraco/basic-auth?returnPath=%2F", "/portal/umbraco/basic-auth?returnPath=%2F")]
+    [InlineData("/Portal/Portal/Umbraco/Basic-Auth/login", "/portal/umbraco/basic-auth/login")]
+    [InlineData("/portal/portal/umbraco/basic-auth-other", "/portal/portal/umbraco/basic-auth-other")]
+    [InlineData("/portal/umbraco/basic-auth/login", "/portal/umbraco/basic-auth/login")]
+    [InlineData("/portal/", "/portal/")]
+    [InlineData("https://other.test/portal/portal/umbraco/basic-auth/login", "https://other.test/portal/portal/umbraco/basic-auth/login")]
+    public async Task Basic_auth_redirects_carry_the_virtual_path_once(string location, string expected)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<IBackOfficePathGenerator>(new TestBackOfficePaths("/portal"));
+        await using var app = builder.Build();
+        app.UsePathBase("/portal");
+        app.UseUmbracoPathsUnderPathBase(UmbracoUnderTest.Major);
+        // Stands for Umbraco's basic-auth middleware and controller, which redirect to the URL MVC builds.
+        app.Run(context =>
+        {
+            context.Response.Redirect(location);
+            return Task.CompletedTask;
+        });
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        // The response starts only on a real server, which is when the middleware corrects the header.
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single()),
+        };
+        using var response = await http.GetAsync("/portal/umbraco/basic-auth/login", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+        Assert.Equal(expected, Assert.Single(response.Headers.GetValues("Location")));
         await app.StopAsync(CancellationToken.None);
     }
 
@@ -198,5 +246,44 @@ public sealed class MiddlewareTests(AssetPatchTests.Assets assets) : IClassFixtu
             var expected = (major == UmbracoUnderTest.Major ? "/portal" : "") + major.ApiDocuments + "/index.html";
             Assert.Equal(expected, seen);
         }
+    }
+
+    /// <summary>
+    /// Checks which requests get the virtual path back for the rest of the pipeline: the cache-busted backoffice assets,
+    /// the basic-auth routes and the management API contract, which Umbraco compares with a path that includes the
+    /// prefix. A file under the basic-auth path, which the static-file handler serves, every other path, and a request
+    /// that reached the site outside the path base keep the path they came with.
+    /// </summary>
+    [Theory]
+    [InlineData("/umbraco/backoffice/hash/packages/core/manifests.js", true)]
+    [InlineData("/umbraco/backoffice/hash", true)]
+    [InlineData("/umbraco/backoffice/other/packages/core/manifests.js", false)]
+    [InlineData("/umbraco/backoffice/hashed/packages/core/manifests.js", false)]
+    [InlineData("/umbraco/basic-auth", true)]
+    [InlineData("/umbraco/basic-auth/login", true)]
+    [InlineData("/umbraco/basic-auth/2fa", true)]
+    [InlineData("/umbraco/basic-auth/logo.png", false)]
+    [InlineData("/umbraco/basic-auth-other", false)]
+    [InlineData("/umbraco/management/api/openapi.json", true)]
+    [InlineData("/umbraco/management/api/v1/server/status", false)]
+    [InlineData("/umbraco", false)]
+    [InlineData("/media/image.png", false)]
+    [InlineData("/umbraco/basic-auth/login", false, "")]
+    [InlineData("/umbraco/backoffice/hash/packages/core/manifests.js", false, "")]
+    public async Task Only_paths_Umbraco_compares_with_the_virtual_path_get_it_back(string path, bool restored, string pathBase = "/portal")
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton<IBackOfficePathGenerator>(new TestBackOfficePaths("/portal")).BuildServiceProvider();
+        var app = new ApplicationBuilder(services);
+        app.UseUmbracoPathsUnderPathBase(UmbracoUnderTest.Major);
+        var seen = "";
+        app.Run(request => { seen = request.Request.Path.Value!; return Task.CompletedTask; });
+        var context = new DefaultHttpContext();
+        context.Request.PathBase = pathBase;
+        context.Request.Path = path;
+        await app.Build()(context);
+        Assert.Equal((restored ? "/portal" : "") + path, seen);
+        Assert.Equal(path, context.Request.Path.Value);
+        Assert.Equal(pathBase, context.Request.PathBase.Value);
     }
 }
