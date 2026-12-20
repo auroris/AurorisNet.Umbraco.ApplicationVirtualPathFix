@@ -59,3 +59,13 @@ providers add the prefix to the URLs they build, and the import map points
 `@umbraco-cms/backoffice/auth` at the package's module, which skips the initial token
 refresh on a page without `data-restore-session`. The package also adds the prefix to the
 three `Umbraco:CMS:Security:AuthorizeCallback*PathName` settings.
+
+## Known limitation
+
+**The preview window on older Umbraco releases.** On Umbraco 17.5.0 to 17.7.0 and 18.0.0 to
+18.2.0, running on .NET 10.0.15 or later, the preview window shows the draft it opened with
+and does not refresh when a draft is saved. The cause is in Umbraco, with or without a
+virtual path: those releases leave the preview hub open to anonymous clients, and from
+10.0.15 on .NET refuses the connection the window then makes. Umbraco 17.7.1 and 18.2.1
+require a backoffice sign-in for the hub, which ends the refusal, so the remedy is to
+upgrade Umbraco to 17.7.1, 18.2.1 or later.
