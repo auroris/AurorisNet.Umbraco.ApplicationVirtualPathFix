@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using AurorisNet.Umbraco.ApplicationVirtualPathFix.Assets;
+using AurorisNet.Umbraco.ApplicationVirtualPathFix.Diagnostics;
 using AurorisNet.Umbraco.ApplicationVirtualPathFix.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -13,7 +14,8 @@ using Umbraco.Cms.Web.Common.Hosting;
 namespace AurorisNet.Umbraco.ApplicationVirtualPathFix.Tests;
 
 /// <summary>
-/// Checks the patched file provider's bytes and metadata, and its responses through the static-file middleware.
+/// Checks the patched file provider's bytes and metadata, what it records for the health check, and its responses
+/// through the static-file middleware.
 /// </summary>
 public sealed class AssetFileProviderTests(AssetPatchTests.Assets assets) : IClassFixture<AssetPatchTests.Assets>
 {
@@ -92,6 +94,43 @@ public sealed class AssetFileProviderTests(AssetPatchTests.Assets assets) : ICla
             await ReadAsync(provider.GetFileInfo(Login));
         Assert.Equal(1, login.Reads);
         Assert.Equal(edits, logger.Messages.Count);
+    }
+
+    /// <summary>
+    /// Checks that the provider tells the health check what it did: how many files it patched, a problem for each change
+    /// that found no code to change, and a problem for each entry whose file is missing. Without them the health check
+    /// reports every file patched on a site where part of the fix is not applied.
+    /// </summary>
+    [Fact]
+    public void The_status_for_the_health_check_counts_the_patched_files_and_records_each_problem()
+    {
+        var files = assets.PatchedPaths().Length;
+        var loginEntries = UmbracoUnderTest.Patches.Where(patch => patch.Path == Login).ToArray();
+
+        var working = new VirtualPathStatus();
+        _ = new BackOfficeAssetFileProvider(assets.Files, new TestBackOfficePaths(Prefix), Prefix, UmbracoUnderTest.Release, NullLogger.Instance,
+            working);
+        Assert.Equal(files, working.PatchedFiles);
+        Assert.Empty(working.Problems);
+
+        var changed = new VirtualPathStatus();
+        _ = new BackOfficeAssetFileProvider(new LoginOverride(assets.Files, new ChangedLogin()), new TestBackOfficePaths(Prefix), Prefix,
+            UmbracoUnderTest.Release, NullLogger.Instance, changed);
+        Assert.Equal(files, changed.PatchedFiles);
+        Assert.Equal(loginEntries.Sum(patch => patch.Edits.Length), changed.Problems.Count);
+        Assert.All(changed.Problems, problem =>
+        {
+            Assert.Contains("login.js", problem, StringComparison.Ordinal);
+            Assert.EndsWith("so that part of the fix is not applied.", problem, StringComparison.Ordinal);
+        });
+
+        var missing = new VirtualPathStatus();
+        _ = new BackOfficeAssetFileProvider(new LoginOverride(assets.Files, new NotFoundFileInfo("login.js")), new TestBackOfficePaths(Prefix),
+            Prefix, UmbracoUnderTest.Release, NullLogger.Instance, missing);
+        Assert.Equal(files - 1, missing.PatchedFiles);
+        Assert.Equal(loginEntries.Length, missing.Problems.Count);
+        Assert.All(missing.Problems,
+            problem => Assert.Equal($"Expected one Umbraco file for {Login}, found 0, so it is not patched.", problem));
     }
 
     /// <summary>

@@ -71,6 +71,20 @@ public sealed class SupportedReleasesTests
     }
 
     /// <summary>
+    /// Checks that every release gets a major version to follow: its own when the package defines it, and otherwise the
+    /// newest older one, or the oldest for a release older than them all. A site on an unsupported release must start
+    /// and report the release, which it cannot do when choosing the major version fails.
+    /// </summary>
+    [Fact]
+    public void A_release_of_an_undefined_major_version_follows_the_closest_one()
+    {
+        var all = UmbracoMajor.All;
+        Assert.All(all, major => Assert.Same(major, UmbracoMajor.For(new Version(major.Number, 99, 0))));
+        Assert.Same(all[^1], UmbracoMajor.For(new Version(all[^1].Number + 1, 0, 0)));
+        Assert.Same(all[0], UmbracoMajor.For(new Version(all[0].Number - 1, 0, 0)));
+    }
+
+    /// <summary>
     /// Checks that each major version's entries start at one of its releases and end by the next major version's first
     /// release at the latest, so supporting another major version never changes them.
     /// </summary>
