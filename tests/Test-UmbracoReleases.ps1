@@ -110,8 +110,9 @@ $test = {
     # The part of the log that says why the run failed: everything from the first failed test, which has each failed
     # test's message, stack and output, or the end of the log when no test reported a failure, as after a crash. A
     # browser case's output can run to hundreds of lines of page snapshots, so a long part keeps its start and its end.
+    # Blank lines are left out, because a failed check of a page's text quotes the page, which can be mostly blank.
     $first = @($lines | Select-String -Pattern '^failed ' | Select-Object -First 1)
-    $detail = @($first ? $lines[($first[0].LineNumber - 1)..($lines.Count - 1)] : ($lines | Select-Object -Last 60))
+    $detail = @(($first ? $lines[($first[0].LineNumber - 1)..($lines.Count - 1)] : ($lines | Select-Object -Last 60)) | Where-Object { $_.Trim() })
     if ($detail.Count -gt 160) { $detail = @($detail[0..79]) + "... $($detail.Count - 160) lines left out ..." + @($detail[-80..-1]) }
     [pscustomobject]@{
         Release = $release
