@@ -10,7 +10,10 @@
 | Path base | Configured for `/SomeTestPath`, but request arrived with path base `""`. | Forward the prefix in the request path, or set `PathBase` via IIS or `X-Forwarded-Prefix`. |
 | Patched files | Expected one file / patch did not apply. | Install a package version matching the site's Umbraco release. |
 | Patched files | Backoffice files have not been patched yet. | Wait for startup to finish and re-run the check. |
+| Session isolation | Umbraco's auth or utils module was not found, or no longer contains a key, so backoffice sessions are not fully separated from other sites on this hostname. | Install a package version matching the site's Umbraco release. |
 | Requests outside the path | *n* requests reached the site outside the prefix. | Route only the prefix to the site (root load-balancer probes also count). |
+
+Umbraco's scheduled health-check notifications run the check outside a request. The path base row then reads, as information, that the path base can be checked only during a request; run the check from the backoffice to see it. A site at the root gets the Umbraco release row, a note that it needs only the session restore fix, and the session isolation row when it applies.
 
 If a missing fix shows up in browser DevTools as an unprefixed `/umbraco/...` request, check [FIXES.md](FIXES.md) and open an issue with the Umbraco and package versions.
 
