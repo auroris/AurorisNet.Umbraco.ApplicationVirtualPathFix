@@ -27,4 +27,15 @@ internal static class UmbracoUnderTest
 
     /// <summary>What the package does differently for <see cref="Release"/>'s major version.</summary>
     internal static UmbracoMajor Major => UmbracoMajor.For(Release);
+
+    /// <summary>
+    /// Whether the preview window of <see cref="Release"/> can connect to the preview hub, which tells it to refresh
+    /// when a draft is saved. Umbraco before 17.7.1 and 18.2.1 leaves the hub open to anonymous clients, and the
+    /// window's negotiate request and its transport request reach the hub as different users. ASP.NET Core 10.0.15 and
+    /// later binds a SignalR connection to the user that negotiated it and answers such a transport request with 403
+    /// and "The user associated with this connection changed", so on those releases the window shows the draft it
+    /// opened with and stays as it is. Umbraco 17.7.1 and 18.2.1 authorize the hub, which gives both requests the same
+    /// user. The package handles the two requests alike, so the refusal is Umbraco's own.
+    /// </summary>
+    internal static bool PreviewHubConnects => Release >= (Release.Major < 18 ? new Version(17, 7, 1) : new Version(18, 2, 1));
 }

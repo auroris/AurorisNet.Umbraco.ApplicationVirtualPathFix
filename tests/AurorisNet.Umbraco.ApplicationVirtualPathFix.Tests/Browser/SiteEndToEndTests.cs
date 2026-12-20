@@ -14,8 +14,10 @@ namespace AurorisNet.Umbraco.ApplicationVirtualPathFix.Tests.Browser;
 /// Drives new Umbraco sites with the starter kit through Chromium, one hosting case per test. Browser console errors,
 /// uncaught exceptions, failed requests, HTTP errors, requests to the site's host outside the virtual path and unexpected
 /// external requests fail a case, except the expected 401s when sign-out ends the session under the SSE connection or a
-/// management API request that is still loading, and three known Umbraco errors that have nothing to do with the virtual
-/// path. Errors in the site's log and warnings from this package also fail it.
+/// management API request that is still loading, three known Umbraco errors that have nothing to do with the virtual
+/// path, and the preview hub's refusal of the preview window on the releases where
+/// <see cref="UmbracoUnderTest.PreviewHubConnects"/> is false. Errors in the site's log and warnings from this package
+/// also fail it.
 /// </summary>
 public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
 {
@@ -483,7 +485,8 @@ public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
     /// <summary>
     /// Creates and publishes a page under Home and checks it on the front end. Then checks that preview shows unpublished
     /// drafts and refreshes when another draft is saved, and that the website's End preview button ends preview through
-    /// the prefixed management API.
+    /// the prefixed management API. On the releases where <see cref="UmbracoUnderTest.PreviewHubConnects"/> is false,
+    /// the preview window cannot refresh, so the case saves no second draft there.
     /// </summary>
     private async Task CreateAndPublishPageAsync(IPage page, TestSite site, CancellationToken ct)
     {
@@ -552,7 +555,7 @@ public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
             page.Locator("[data-mark='workspace-action:Umb.WorkspaceAction.Document.SaveAndPreview']").ClickAsync());
         try
         {
-            if (!site.Options.WebSockets)
+            if (!site.Options.WebSockets && UmbracoUnderTest.PreviewHubConnects)
             {
                 await Expect(preview.Locator("umb-app")).ToBeAttachedAsync();
                 await AssertServerSentEventsAsync(preview, "PreviewHub");
@@ -564,9 +567,13 @@ public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
             _log.WriteLine($"Preview frame: {frameUrl.AbsolutePath}");
             Assert.StartsWith(site.Url("/").AbsolutePath, frameUrl.AbsolutePath, StringComparison.OrdinalIgnoreCase);
             // Saving another draft refreshes the open frame through SignalR, also in the IIS case without WebSockets.
-            await page.GetByRole(AriaRole.Textbox, new() { Name = "Page Title" }).First.FillAsync(updatedTitle);
-            await page.Locator("[data-mark='workspace-action:Umb.WorkspaceAction.Document.Save']").ClickAsync();
-            await Expect(frame).ToContainTextAsync(updatedTitle);
+            // Where the hub refuses the window, nothing can refresh it, so the first draft stays the only one.
+            if (UmbracoUnderTest.PreviewHubConnects)
+            {
+                await page.GetByRole(AriaRole.Textbox, new() { Name = "Page Title" }).First.FillAsync(updatedTitle);
+                await page.Locator("[data-mark='workspace-action:Umb.WorkspaceAction.Document.Save']").ClickAsync();
+                await Expect(frame).ToContainTextAsync(updatedTitle);
+            }
             var published = await http.GetStringAsync(url, ct);
             Assert.Contains(pageName, published);
             Assert.DoesNotContain(draftTitle, published);
@@ -592,7 +599,9 @@ public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
             Assert.Equal(site.Url("/umbraco/management/api/v1/preview").AbsolutePath, new Uri(ended.Url).AbsolutePath);
             Assert.True((await reloaded).Ok);
             await Expect(website.Locator("umb-website-preview")).ToHaveCountAsync(0);
-            Assert.DoesNotContain(updatedTitle, await website.ContentAsync());
+            var live = await website.ContentAsync();
+            Assert.DoesNotContain(draftTitle, live);
+            Assert.DoesNotContain(updatedTitle, live);
         }
         finally
         {
@@ -865,7 +874,8 @@ public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
                 {
                     if (message.Type == "error"
                         && !((session.IsSigningOutHub(message.Location) || session.IsLoadingDuringSignOut(message.Location))
-                            && message.Text.StartsWith("Failed to load resource: the server responded with a status of 401", StringComparison.Ordinal)))
+                            && message.Text.StartsWith("Failed to load resource: the server responded with a status of 401", StringComparison.Ordinal))
+                        && !session.IsRefusedPreviewHub(message))
                         session.Errors.Enqueue($"[{session._step}] Console: {message.Text} ({message.Location})");
                 };
                 context.WebError += (_, error) =>
@@ -895,6 +905,11 @@ public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
                     if (response.Status == 401 && response.Request.Method == "GET" && session.IsLoadingDuringSignOut(response.Url))
                     {
                         output.WriteLine($"Expected 401 for a request that was still loading when the session ended: {response.Url}");
+                        return;
+                    }
+                    if (response.Status == 403 && response.Request.Method == "GET" && session.IsRefusedPreviewHub(response.Url))
+                    {
+                        output.WriteLine($"Expected 403 from the preview hub of Umbraco {UmbracoUnderTest.Release}, which refuses the preview window's connection.");
                         return;
                     }
                     if (response.Status >= 400)
@@ -966,6 +981,28 @@ public sealed partial class SiteEndToEndTests(ITestOutputHelper output)
         /// </summary>
         private bool IsLoadingDuringSignOut(string url)
             => _step == "Sign out" && url.StartsWith(_site.Url("/umbraco/management/api/").ToString(), StringComparison.Ordinal);
+
+        /// <summary>
+        /// Returns whether <paramref name="url"/> is the preview hub on a release where the hub refuses the preview
+        /// window's connection; see <see cref="UmbracoUnderTest.PreviewHubConnects"/>.
+        /// </summary>
+        private bool IsRefusedPreviewHub(string url)
+            => !UmbracoUnderTest.PreviewHubConnects
+                && Uri.TryCreate(url, UriKind.Absolute, out var address)
+                && address.GetLeftPart(UriPartial.Path) == _site.Url("/umbraco/PreviewHub").ToString();
+
+        /// <summary>
+        /// Returns whether <paramref name="message"/> is an error the preview window logs when the preview hub refuses
+        /// its connection, on a release where it does: the browser's report of the 403, SignalR's report of each
+        /// transport and of the connection it could not start, and the preview's own report of the outcome. The same
+        /// errors from another page, such as the backoffice with its server event hub, still fail the case.
+        /// </summary>
+        private bool IsRefusedPreviewHub(IConsoleMessage message)
+            => IsRefusedPreviewHub(message.Location)
+                || (!UmbracoUnderTest.PreviewHubConnects
+                    && message.Page?.Url.StartsWith(_site.Url("/umbraco/preview").ToString(), StringComparison.OrdinalIgnoreCase) == true
+                    && (message.Location.Contains("/external/signalr/", StringComparison.Ordinal)
+                        || message.Text.StartsWith("The SignalR connection could not be established", StringComparison.Ordinal)));
 
         /// <summary>
         /// Returns whether <paramref name="url"/>, an address on the site's host, is at or under the virtual path. Case does
