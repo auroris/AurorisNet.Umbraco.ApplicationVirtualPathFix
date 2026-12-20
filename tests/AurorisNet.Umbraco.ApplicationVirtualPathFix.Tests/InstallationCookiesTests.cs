@@ -253,6 +253,8 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         var first = new BackOfficeAuthFiles(assets.Files, firstCookies, warnings);
         var second = new BackOfficeAuthFiles(assets.Files, secondCookies, warnings);
 
+        // Each key and the popup call the package scopes is still in the release under test's modules.
+        Assert.Empty(warnings.Messages);
         Assert.NotEqual(first.ContentHash, second.ContentHash);
         var auth = first.GetFileInfo("/umbraco/backoffice/packages/core/auth/index.js");
         Assert.True(auth.Exists);
@@ -262,11 +264,18 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         Assert.Contains($"\"umb:token-refresh{firstCookies.Suffix}\"", authContent);
         Assert.Contains($"\"umb:pkce{firstCookies.Suffix}\"", authContent);
         Assert.Contains("openInstallationAuthPopup(", authContent);
+        // Every popup Umbraco opens goes through the function the package adds, which alone calls window.open.
+        Assert.Equal(authContent.IndexOf("window.open(", StringComparison.Ordinal), authContent.LastIndexOf("window.open(", StringComparison.Ordinal));
+        Assert.Contains("return window.open(url, name, features);", authContent);
+        // The browser loads the scoped module in place of Umbraco's, so it must still be a JavaScript module.
+        new Acornima.Parser().ParseModule(authContent, "auth/index.js with scoped keys");
 
         var utils = first.GetFileInfo("/umbraco/backoffice/packages/core/utils/index.js");
         Assert.True(utils.Exists);
         using var utilsReader = new StreamReader(utils.CreateReadStream(), Encoding.UTF8);
-        Assert.Contains($"\"umb:auth:redirect{firstCookies.Suffix}\"", utilsReader.ReadToEnd());
+        var utilsContent = utilsReader.ReadToEnd();
+        Assert.Contains($"\"umb:auth:redirect{firstCookies.Suffix}\"", utilsContent);
+        new Acornima.Parser().ParseModule(utilsContent, "utils/index.js with scoped keys");
     }
 
     /// <summary>
