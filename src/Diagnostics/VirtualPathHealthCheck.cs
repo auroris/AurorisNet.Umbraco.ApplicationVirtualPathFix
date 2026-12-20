@@ -18,7 +18,8 @@ internal sealed class VirtualPathHealthCheck(VirtualPathStatus status, IHostingE
     internal const string CheckId = "6c5d7a2e-91f4-4b3a-8e0d-3f2b9c6a1e47";
 
     /// <summary>
-    /// Returns the check's results. The path base result describes the request that runs the check.
+    /// Returns the check's results. The path base result describes the request that runs the check, and says so when
+    /// no request runs it, as in Umbraco's scheduled notifications.
     /// </summary>
     public override Task<IEnumerable<HealthCheckStatus>> GetStatusAsync() => Task.FromResult<IEnumerable<HealthCheckStatus>>(Check().ToArray());
 
@@ -44,11 +45,21 @@ internal sealed class VirtualPathHealthCheck(VirtualPathStatus status, IHostingE
             yield break;
         }
 
-        var pathBase = http.HttpContext?.Request.PathBase ?? PathString.Empty;
-        yield return pathBase.Equals(prefix, StringComparison.OrdinalIgnoreCase)
-            ? Status(StatusResultType.Success, $"The site runs under {prefix}, and this request arrived with that path base.")
-            : Status(StatusResultType.Error, $"The site is configured for {prefix}, but this request arrived with the path base \"{pathBase}\". "
-                + "Requests must reach the site with the prefix in their path, or with the path base set by IIS or X-Forwarded-Prefix.");
+        // Umbraco's scheduled health-check notifications run the checks from a background job, where there is no
+        // request and so no path base to compare. That says nothing about how requests arrive.
+        if (http.HttpContext is not { } context)
+        {
+            yield return Status(StatusResultType.Info, $"The site is configured for {prefix}. Whether requests arrive with that path base "
+                + "can be checked only during a request, so run this check from the backoffice to see it.");
+        }
+        else
+        {
+            var pathBase = context.Request.PathBase;
+            yield return pathBase.Equals(prefix, StringComparison.OrdinalIgnoreCase)
+                ? Status(StatusResultType.Success, $"The site runs under {prefix}, and this request arrived with that path base.")
+                : Status(StatusResultType.Error, $"The site is configured for {prefix}, but this request arrived with the path base \"{pathBase}\". "
+                    + "Requests must reach the site with the prefix in their path, or with the path base set by IIS or X-Forwarded-Prefix.");
+        }
 
         if (status.PatchedFiles is not { } patched)
             yield return Status(StatusResultType.Warning, "The backoffice files have not been patched yet; that happens when Umbraco's pipeline starts.");

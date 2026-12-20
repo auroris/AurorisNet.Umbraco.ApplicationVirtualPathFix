@@ -47,6 +47,27 @@ public sealed class HealthCheckTests
     }
 
     /// <summary>
+    /// Checks that a check run without a request, as Umbraco's scheduled health-check notifications run it, reports no
+    /// path base error for a working site. There is no path base to compare, so the result says that it can be checked
+    /// only during a request, as information, and the other results stay as they are.
+    /// </summary>
+    [Fact]
+    public async Task Without_a_request_the_path_base_is_not_reported_as_wrong()
+    {
+        var status = new VirtualPathStatus();
+        status.AssetsPrepared(20);
+        var check = new VirtualPathHealthCheck(status, new TestHostingEnvironment("/portal"), new TestUmbracoVersion(UmbracoUnderTest.Release),
+            new HttpContextAccessor());
+
+        var results = (await check.GetStatusAsync()).ToArray();
+
+        Assert.Equal([StatusResultType.Success, StatusResultType.Info, StatusResultType.Success, StatusResultType.Success],
+            results.Select(result => result.ResultType));
+        Assert.Contains("configured for /portal", results[1].Message, StringComparison.Ordinal);
+        Assert.Contains("only during a request", results[1].Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Checks that each problem gets its own result, in order: a version warning, a path base error that mentions
     /// <c>X-Forwarded-Prefix</c>, an error for the unapplied change, and a warning that counts the requests outside the
     /// virtual path and names the latest.
