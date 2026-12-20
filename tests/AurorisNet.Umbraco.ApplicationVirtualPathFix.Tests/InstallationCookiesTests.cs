@@ -1,8 +1,11 @@
+using System.Net;
 using System.Text;
 using AurorisNet.Umbraco.ApplicationVirtualPathFix.BackOffice;
+using AurorisNet.Umbraco.ApplicationVirtualPathFix.Diagnostics;
 using AurorisNet.Umbraco.ApplicationVirtualPathFix.Hosting;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
@@ -13,6 +16,7 @@ using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Configuration.Models;
+using Umbraco.Cms.Core.HealthChecks;
 using Umbraco.Cms.Web.Common.Hosting;
 using IHostingEnvironment = Umbraco.Cms.Core.Hosting.IHostingEnvironment;
 
@@ -249,12 +253,14 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         var firstCookies = CreateCookies("/site-a", "Site A", id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         var secondCookies = CreateCookies("/site-b", "Site B", id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
         using var warnings = new RecordedWarnings();
+        var status = new VirtualPathStatus();
 
-        var first = new BackOfficeAuthFiles(assets.Files, firstCookies, warnings);
-        var second = new BackOfficeAuthFiles(assets.Files, secondCookies, warnings);
+        var first = new BackOfficeAuthFiles(assets.Files, firstCookies, warnings, status);
+        var second = new BackOfficeAuthFiles(assets.Files, secondCookies, warnings, status);
 
         // Each key and the popup call the package scopes is still in the release under test's modules.
         Assert.Empty(warnings.Messages);
+        Assert.Empty(status.Problems);
         Assert.NotEqual(first.ContentHash, second.ContentHash);
         var auth = first.GetFileInfo("/umbraco/backoffice/packages/core/auth/index.js");
         Assert.True(auth.Exists);
@@ -279,12 +285,12 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
     }
 
     /// <summary>
-    /// Checks that the log names each key or call that Umbraco's auth module no longer contains, as a later Umbraco
-    /// release may rename one, because sites that share a hostname then share that part of their sign-in state again.
-    /// What the module still contains is scoped as before.
+    /// Checks that the log and the health check name each key or call that Umbraco's auth module no longer contains, as
+    /// a later Umbraco release may rename one, because sites that share a hostname then share that part of their
+    /// sign-in state again. What the module still contains is scoped as before.
     /// </summary>
     [Fact]
-    public void BackOfficeAuthFiles_reports_what_a_changed_auth_module_no_longer_contains()
+    public async Task BackOfficeAuthFiles_reports_what_a_changed_auth_module_no_longer_contains()
     {
         const string authPath = "/umbraco/backoffice/packages/core/auth/index.js";
         var cookies = CreateCookies("/portal", "Portal");
@@ -295,8 +301,9 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
             ["/umbraco/backoffice/packages/core/utils/index.js"] = "const key = \"umb:auth:redirect\";",
         });
         using var warnings = new RecordedWarnings();
+        var status = new VirtualPathStatus();
 
-        var scoped = new BackOfficeAuthFiles(files, cookies, warnings);
+        var scoped = new BackOfficeAuthFiles(files, cookies, warnings, status);
 
         Assert.Equal(2, warnings.Messages.Count);
         Assert.Contains(warnings.Messages, message => message.Contains("\"umb:pkce\" in Umbraco auth module", StringComparison.Ordinal));
@@ -304,6 +311,81 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         using var reader = new StreamReader(scoped.GetFileInfo(authPath).CreateReadStream(), Encoding.UTF8);
         Assert.StartsWith($"const keys = [\"umb:auth{cookies.Suffix}\", \"umb:token-refresh{cookies.Suffix}\", \"umb:pkce-state\"];",
             reader.ReadToEnd(), StringComparison.Ordinal);
+
+        Assert.Equal(
+        [
+            $"Umbraco's {authPath} no longer contains \"umb:pkce\", so backoffice sessions are not fully separated from other sites on this hostname.",
+            $"Umbraco's {authPath} no longer contains window.open(, so backoffice sessions are not fully separated from other sites on this hostname.",
+        ], status.Problems);
+        // The health check shows each as an error, under a virtual path and at the root, where the sessions are kept
+        // apart too, and no longer says that every file was patched.
+        status.AssetsPrepared(20);
+        foreach (var virtualPath in new[] { "/portal", "/" })
+        {
+            var results = await HealthAsync(virtualPath, status);
+            Assert.Equal(2, results.Count(result => result.ResultType == StatusResultType.Error));
+            Assert.Contains(results, result => result.ResultType == StatusResultType.Error
+                && WebUtility.HtmlDecode(result.Message).Contains("no longer contains \"umb:pkce\"", StringComparison.Ordinal));
+            Assert.DoesNotContain(results, result => result.Message.Contains("were patched", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// Checks that a missing auth or utils module is a warning in the log and an error in the health check that names
+    /// the file. A site whose web root lacks one serves Umbraco's own module, or none, so its backoffice sessions are
+    /// not kept apart from other sites on the hostname, and nothing said so.
+    /// </summary>
+    [Theory]
+    [InlineData("auth")]
+    [InlineData("utils")]
+    public async Task BackOfficeAuthFiles_reports_a_missing_module(string missing)
+    {
+        var modules = new Dictionary<string, string>
+        {
+            ["/umbraco/backoffice/packages/core/auth/index.js"] =
+                "const keys = [\"umb:auth\", \"umb:token-refresh\", \"umb:pkce\"]; window.open(url, name);",
+            ["/umbraco/backoffice/packages/core/utils/index.js"] = "const key = \"umb:auth:redirect\";",
+        };
+        var path = $"/umbraco/backoffice/packages/core/{missing}/index.js";
+        modules.Remove(path);
+        using var warnings = new RecordedWarnings();
+        var status = new VirtualPathStatus();
+
+        var scoped = new BackOfficeAuthFiles(new ModuleFiles(modules), CreateCookies("/portal", "Portal"), warnings, status);
+
+        Assert.False(scoped.GetFileInfo(path).Exists);
+        Assert.Contains($"did not find Umbraco {missing} module at {path}", Assert.Single(warnings.Messages), StringComparison.Ordinal);
+        Assert.Equal([$"Umbraco's {path} was not found, so backoffice sessions are not fully separated from other sites on this hostname."],
+            status.Problems);
+        // The module that is there is still scoped.
+        Assert.True(scoped.GetFileInfo(modules.Keys.Single()).Exists);
+        var error = Assert.Single(await HealthAsync("/portal", status), result => result.ResultType == StatusResultType.Error);
+        Assert.Contains(path, error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Checks that the auth files the site registers report to the status the site registers, which the health check
+    /// reads: resolved from the services as the composer registers them, a web root without Umbraco's modules leaves a
+    /// problem for each in that status and a warning for each in the site's log.
+    /// </summary>
+    [Fact]
+    public void The_registered_auth_files_report_to_the_registered_status_and_log()
+    {
+        using var warnings = new RecordedWarnings();
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.AddProvider(warnings));
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IHostingEnvironment>(new TestHostingEnvironment("/portal", "Portal", "/sites/portal"));
+        services.AddSingleton<IWebHostEnvironment>(new WebRoot(new ModuleFiles([])));
+        InstallationCookies.Configure(services);
+        services.AddSingleton<BackOfficeAuthFiles>();
+        services.AddSingleton<VirtualPathStatus>();
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<BackOfficeAuthFiles>();
+
+        Assert.Equal(2, provider.GetRequiredService<VirtualPathStatus>().Problems.Count);
+        Assert.Equal(2, warnings.Messages.Count);
     }
 
     /// <summary>
@@ -328,6 +410,17 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         Assert.Equal(paths.BackOfficeCacheBustHash, Paths("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").BackOfficeCacheBustHash);
         Assert.NotEqual(paths.BackOfficeCacheBustHash, Paths("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb").BackOfficeCacheBustHash);
         Assert.NotEqual(new UmbracoBackOfficePathGenerator(hosting, version).BackOfficeCacheBustHash, paths.BackOfficeCacheBustHash);
+    }
+
+    /// <summary>
+    /// Runs the health check for a site under <paramref name="virtualPath"/> with the recorded
+    /// <paramref name="status"/>, during a request that arrives with that path base.
+    /// </summary>
+    private static async Task<HealthCheckStatus[]> HealthAsync(string virtualPath, VirtualPathStatus status)
+    {
+        var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext { Request = { PathBase = virtualPath.TrimEnd('/') } } };
+        var check = new VirtualPathHealthCheck(status, new TestHostingEnvironment(virtualPath), new TestUmbracoVersion(UmbracoUnderTest.Release), http);
+        return (await check.GetStatusAsync()).ToArray();
     }
 
     /// <summary>Reads the cookies the response sets.</summary>
@@ -361,6 +454,20 @@ public sealed class InstallationCookiesTests(AssetPatchTests.Assets assets) : IC
         public IDirectoryContents GetDirectoryContents(string subpath) => NotFoundDirectoryContents.Singleton;
         /// <summary>Returns a token that never changes.</summary>
         public IChangeToken Watch(string filter) => NullChangeToken.Singleton;
+    }
+
+    /// <summary>
+    /// A web host environment whose web root is <paramref name="files"/>. Members the auth files don't read throw
+    /// <see cref="NotSupportedException"/>.
+    /// </summary>
+    private sealed class WebRoot(IFileProvider files) : IWebHostEnvironment
+    {
+        public IFileProvider WebRootFileProvider { get; set; } = files;
+        public string WebRootPath { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public string ApplicationName { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public IFileProvider ContentRootFileProvider { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public string ContentRootPath { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public string EnvironmentName { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
     }
 
     /// <summary>A script held in memory, at <paramref name="path"/> in the web root.</summary>

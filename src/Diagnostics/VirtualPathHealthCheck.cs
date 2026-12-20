@@ -29,8 +29,9 @@ internal sealed class VirtualPathHealthCheck(VirtualPathStatus status, IHostingE
 
     /// <summary>
     /// Produces the results in order: the Umbraco version, then at the root a note that only the session restore fix
-    /// applies. Under a virtual path it continues with the request's path base, the patched files or each problem, and
-    /// the requests outside the virtual path. Each message is written as plain text, which <see cref="Status"/> encodes.
+    /// applies and each problem. Under a virtual path it continues with the request's path base, the patched files or
+    /// each problem, and the requests outside the virtual path. Each message is written as plain text, which
+    /// <see cref="Status"/> encodes.
     /// </summary>
     private IEnumerable<HealthCheckStatus> Check()
     {
@@ -42,6 +43,9 @@ internal sealed class VirtualPathHealthCheck(VirtualPathStatus status, IHostingE
         if (VirtualPathHosting.Prefix(hosting) is not { } prefix)
         {
             yield return Status(StatusResultType.Info, "The site runs at the root, so it needs only the session restore fix.");
+            // A site at the root still keeps its backoffice sessions apart from other sites on the hostname.
+            foreach (var problem in status.Problems)
+                yield return Status(StatusResultType.Error, problem);
             yield break;
         }
 

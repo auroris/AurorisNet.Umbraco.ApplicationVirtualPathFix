@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using AurorisNet.Umbraco.ApplicationVirtualPathFix.Diagnostics;
 using AurorisNet.Umbraco.ApplicationVirtualPathFix.Hosting;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.FileProviders;
@@ -22,14 +23,17 @@ internal sealed class BackOfficeAuthFiles : IFileProvider
 
     /// <summary>
     /// Reads Umbraco's backoffice auth and utils modules from <paramref name="environment"/> and rewrites their
-    /// origin-scoped keys with <see cref="InstallationCookies.Suffix"/>.
+    /// origin-scoped keys with <see cref="InstallationCookies.Suffix"/>. A module that is missing, or a key or call that
+    /// a module no longer contains, is logged as a warning and recorded in <paramref name="status"/> for the health
+    /// check, because that part of the sign-in state is then shared with other sites on the hostname.
     /// </summary>
-    public BackOfficeAuthFiles(IWebHostEnvironment environment, InstallationCookies cookies, ILogger<BackOfficeAuthFiles>? logger = null)
-        : this(environment.WebRootFileProvider, cookies, logger)
+    public BackOfficeAuthFiles(IWebHostEnvironment environment, InstallationCookies cookies, ILogger<BackOfficeAuthFiles>? logger = null,
+        VirtualPathStatus? status = null)
+        : this(environment.WebRootFileProvider, cookies, logger, status)
     {
     }
 
-    internal BackOfficeAuthFiles(IFileProvider files, InstallationCookies cookies, ILogger? logger = null)
+    internal BackOfficeAuthFiles(IFileProvider files, InstallationCookies cookies, ILogger? logger = null, VirtualPathStatus? status = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var suffix = cookies.Suffix;
@@ -54,22 +58,36 @@ internal sealed class BackOfficeAuthFiles : IFileProvider
         {
             var updated = input.Replace(token, replacement, StringComparison.Ordinal);
             if (ReferenceEquals(updated, input) || updated == input)
+            {
                 logger?.LogWarning(
                     "BackOfficeAuthFiles did not find expected token {Token} in Umbraco {Module} module; backoffice session isolation may be incomplete.",
                     token, module);
+                status?.Problem($"Umbraco's {ModulePath(module)} no longer contains {token}, so backoffice sessions are not fully separated from "
+                    + "other sites on this hostname.");
+            }
             return updated;
         }
 
         void Add(string module, Func<string, string> update)
         {
-            var path = "/umbraco/backoffice/packages/core/" + module + "/index.js";
+            var path = ModulePath(module);
             var original = files.GetFileInfo(path);
-            if (!original.Exists) return;
+            if (!original.Exists)
+            {
+                logger?.LogWarning(
+                    "BackOfficeAuthFiles did not find Umbraco {Module} module at {Path}; backoffice session isolation may be incomplete.",
+                    module, path);
+                status?.Problem($"Umbraco's {path} was not found, so backoffice sessions are not fully separated from other sites on this "
+                    + "hostname.");
+                return;
+            }
             using var reader = new StreamReader(original.CreateReadStream());
             var bytes = Encoding.UTF8.GetBytes(update(reader.ReadToEnd()));
             _files.Add(path, new ModuleFile(original, bytes));
             hash.AppendData(bytes);
         }
+
+        static string ModulePath(string module) => "/umbraco/backoffice/packages/core/" + module + "/index.js";
     }
 
     public IFileInfo GetFileInfo(string subpath) =>
