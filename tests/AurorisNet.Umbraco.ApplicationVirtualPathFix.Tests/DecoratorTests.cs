@@ -37,7 +37,7 @@ public sealed class DecoratorTests
     [InlineData(ServiceLifetime.Transient)]
     public void A_service_registered_by_type_is_wrapped_and_keeps_its_lifetime(ServiceLifetime lifetime)
     {
-        var services = new ServiceCollection();
+        IServiceCollection services = new ServiceCollection();
         services.Add(ServiceDescriptor.Describe(typeof(IProvider), typeof(PlainProvider), lifetime));
         ApplicationVirtualPathFixComposer.Decorate<IProvider>(services, true, (_, native) => new WrappedProvider(native));
         using var root = services.BuildServiceProvider(validateScopes: true);
